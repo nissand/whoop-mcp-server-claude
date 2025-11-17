@@ -2,6 +2,10 @@
 
 A Model Context Protocol (MCP) server that provides access to all WHOOP API endpoints. This server allows you to integrate WHOOP fitness and health data into your applications through the MCP standard.
 
+<a href="https://glama.ai/mcp/servers/@nissand/whoop-mcp-server-claude">
+  <img width="380" height="200" src="https://glama.ai/mcp/servers/@nissand/whoop-mcp-server-claude/badge" alt="WHOOP Server MCP server" />
+</a>
+
 ## Features
 
 - **Complete WHOOP API Coverage**: Access to all WHOOP v2 API endpoints

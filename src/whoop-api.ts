@@ -142,13 +142,10 @@ export class WhoopApiClient {
       client_id: this.config.clientId,
       redirect_uri: this.config.redirectUri,
       response_type: 'code',
-      scope: 'read:recovery read:cycles read:workout read:sleep read:profile read:body_measurement'
+      scope: 'read:recovery read:cycles read:workout read:sleep read:profile read:body_measurement',
+      state: state || crypto.randomUUID().replace(/-/g, '').slice(0, 16)
     });
-    
-    if (state) {
-      params.append('state', state);
-    }
-    
+
     return `https://api.prod.whoop.com/oauth/oauth2/auth?${params.toString()}`;
   }
 

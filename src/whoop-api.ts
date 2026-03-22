@@ -11,33 +11,93 @@ import {
   WhoopSleepCollection,
   WhoopWorkout,
   WhoopWorkoutCollection,
-  PaginationParams
+  PaginationParams,
+  OAuthTokenResponse,
+  ITokenStorage,
 } from './types.js';
+import { buildPaginationUrl } from './utils/pagination.js';
 
 export class WhoopApiClient {
   private client: AxiosInstance;
+  private oauthClient: AxiosInstance;
   private config: WhoopApiConfig;
+  private tokenStorage: ITokenStorage | null = null;
+  private isRefreshing = false;
 
-  constructor(config: WhoopApiConfig) {
+  constructor(config: WhoopApiConfig, tokenStorage?: ITokenStorage) {
     this.config = config;
+    this.tokenStorage = tokenStorage ?? null;
     this.client = axios.create({
       baseURL: 'https://api.prod.whoop.com/developer/v2',
-      headers: {
-        'Content-Type': 'application/json',
-      },
+      headers: { 'Content-Type': 'application/json' },
     });
 
-    // Add request interceptor to include access token
-    this.client.interceptors.request.use((config) => {
-      if (this.config.accessToken) {
-        config.headers.Authorization = `Bearer ${this.config.accessToken}`;
-      }
-      return config;
+    this.oauthClient = axios.create({
+      baseURL: 'https://api.prod.whoop.com/oauth/oauth2',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     });
+
+    this.client.interceptors.request.use((reqConfig) => {
+      if (this.config.accessToken) {
+        reqConfig.headers.Authorization = `Bearer ${this.config.accessToken}`;
+      }
+      return reqConfig;
+    });
+
+    // Auto-refresh on 401
+    this.client.interceptors.response.use(
+      (response) => response,
+      async (error) => {
+        const originalRequest = error.config;
+        if (
+          error.response?.status === 401 &&
+          !originalRequest._retry &&
+          this.config.refreshToken &&
+          !this.isRefreshing
+        ) {
+          originalRequest._retry = true;
+          this.isRefreshing = true;
+          try {
+            console.error('Auto-refreshing expired WHOOP token...');
+            const result = await this.refreshToken(this.config.refreshToken);
+            this.setAccessToken(result.access_token);
+            this.config.refreshToken = result.refresh_token;
+            if (this.tokenStorage) {
+              await this.tokenStorage.save({
+                accessToken: result.access_token,
+                refreshToken: result.refresh_token,
+                timestamp: new Date().toISOString(),
+              });
+              console.error('Auto-refresh successful, tokens saved.');
+            }
+            originalRequest.headers.Authorization = `Bearer ${result.access_token}`;
+            return this.client(originalRequest);
+          } catch (refreshError) {
+            console.error('Auto-refresh failed:', refreshError instanceof Error ? refreshError.message : refreshError);
+            return Promise.reject(refreshError);
+          } finally {
+            this.isRefreshing = false;
+          }
+        }
+        return Promise.reject(error);
+      },
+    );
   }
 
-  setAccessToken(accessToken: string) {
+  setAccessToken(accessToken: string): void {
     this.config.accessToken = accessToken;
+  }
+
+  getAccessToken(): string | undefined {
+    return this.config.accessToken;
+  }
+
+  getRefreshToken(): string | undefined {
+    return this.config.refreshToken;
+  }
+
+  hasToken(): boolean {
+    return !!this.config.accessToken;
   }
 
   // User endpoints
@@ -62,14 +122,7 @@ export class WhoopApiClient {
   }
 
   async getCycleCollection(params?: PaginationParams): Promise<WhoopCycleCollection> {
-    const queryParams = new URLSearchParams();
-    
-    if (params?.limit) queryParams.append('limit', params.limit.toString());
-    if (params?.start) queryParams.append('start', params.start);
-    if (params?.end) queryParams.append('end', params.end);
-    if (params?.nextToken) queryParams.append('nextToken', params.nextToken);
-
-    const url = `/cycle${queryParams.toString() ? `?${queryParams.toString()}` : ''}`;
+    const url = buildPaginationUrl('/cycle', params);
     const response = await this.client.get(url);
     return response.data;
   }
@@ -81,14 +134,7 @@ export class WhoopApiClient {
 
   // Recovery endpoints
   async getRecoveryCollection(params?: PaginationParams): Promise<WhoopRecoveryCollection> {
-    const queryParams = new URLSearchParams();
-    
-    if (params?.limit) queryParams.append('limit', params.limit.toString());
-    if (params?.start) queryParams.append('start', params.start);
-    if (params?.end) queryParams.append('end', params.end);
-    if (params?.nextToken) queryParams.append('nextToken', params.nextToken);
-
-    const url = `/recovery${queryParams.toString() ? `?${queryParams.toString()}` : ''}`;
+    const url = buildPaginationUrl('/recovery', params);
     const response = await this.client.get(url);
     return response.data;
   }
@@ -105,14 +151,7 @@ export class WhoopApiClient {
   }
 
   async getSleepCollection(params?: PaginationParams): Promise<WhoopSleepCollection> {
-    const queryParams = new URLSearchParams();
-    
-    if (params?.limit) queryParams.append('limit', params.limit.toString());
-    if (params?.start) queryParams.append('start', params.start);
-    if (params?.end) queryParams.append('end', params.end);
-    if (params?.nextToken) queryParams.append('nextToken', params.nextToken);
-
-    const url = `/activity/sleep${queryParams.toString() ? `?${queryParams.toString()}` : ''}`;
+    const url = buildPaginationUrl('/activity/sleep', params);
     const response = await this.client.get(url);
     return response.data;
   }
@@ -124,14 +163,7 @@ export class WhoopApiClient {
   }
 
   async getWorkoutCollection(params?: PaginationParams): Promise<WhoopWorkoutCollection> {
-    const queryParams = new URLSearchParams();
-    
-    if (params?.limit) queryParams.append('limit', params.limit.toString());
-    if (params?.start) queryParams.append('start', params.start);
-    if (params?.end) queryParams.append('end', params.end);
-    if (params?.nextToken) queryParams.append('nextToken', params.nextToken);
-
-    const url = `/activity/workout${queryParams.toString() ? `?${queryParams.toString()}` : ''}`;
+    const url = buildPaginationUrl('/activity/workout', params);
     const response = await this.client.get(url);
     return response.data;
   }
@@ -142,17 +174,13 @@ export class WhoopApiClient {
       client_id: this.config.clientId,
       redirect_uri: this.config.redirectUri,
       response_type: 'code',
-      scope: 'read:recovery read:cycles read:workout read:sleep read:profile read:body_measurement'
+      scope: 'offline read:recovery read:cycles read:workout read:sleep read:profile read:body_measurement',
     });
-    
-    if (state) {
-      params.append('state', state);
-    }
-    
+    if (state) params.append('state', state);
     return `https://api.prod.whoop.com/oauth/oauth2/auth?${params.toString()}`;
   }
 
-  async exchangeCodeForToken(code: string): Promise<{ access_token: string; refresh_token: string; expires_in: number }> {
+  async exchangeCodeForToken(code: string): Promise<OAuthTokenResponse> {
     const formData = new URLSearchParams();
     formData.append('client_id', this.config.clientId);
     formData.append('client_secret', this.config.clientSecret);
@@ -160,28 +188,18 @@ export class WhoopApiClient {
     formData.append('grant_type', 'authorization_code');
     formData.append('redirect_uri', this.config.redirectUri);
 
-    const response = await axios.post('https://api.prod.whoop.com/oauth/oauth2/token', formData, {
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded'
-      }
-    });
-
+    const response = await this.oauthClient.post('/token', formData);
     return response.data;
   }
 
-  async refreshToken(refreshToken: string): Promise<{ access_token: string; refresh_token: string; expires_in: number }> {
+  async refreshToken(refreshToken: string): Promise<OAuthTokenResponse> {
     const formData = new URLSearchParams();
     formData.append('client_id', this.config.clientId);
     formData.append('client_secret', this.config.clientSecret);
     formData.append('refresh_token', refreshToken);
     formData.append('grant_type', 'refresh_token');
 
-    const response = await axios.post('https://api.prod.whoop.com/oauth/oauth2/token', formData, {
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded'
-      }
-    });
-
+    const response = await this.oauthClient.post('/token', formData);
     return response.data;
   }
 }

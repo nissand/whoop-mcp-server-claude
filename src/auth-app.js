@@ -134,7 +134,7 @@ const server = http.createServer(async (req, res) => {
   if (parsedUrl.pathname === '/') {
     // Main page - initiate OAuth flow
     currentState = generateState();
-    const authUrl = whoopClient.getAuthorizationUrl() + `&state=${currentState}`;
+    const authUrl = whoopClient.getAuthorizationUrl(currentState);
     
     res.writeHead(200, { 'Content-Type': 'text/html' });
     res.end(`

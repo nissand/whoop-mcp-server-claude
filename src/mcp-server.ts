@@ -12,8 +12,15 @@ export class WhoopMcpServer {
   private server: Server;
   private whoopClient: WhoopApiClient;
 
-  constructor(config: WhoopApiConfig) {
+  static loadSavedTokens(): { access_token: string; refresh_token: string; expires_at: number } | null {
+    return WhoopApiClient.loadSavedTokens();
+  }
+
+  constructor(config: WhoopApiConfig, refreshToken?: string) {
     this.whoopClient = new WhoopApiClient(config);
+    if (config.accessToken && refreshToken) {
+      this.whoopClient.setAccessToken(config.accessToken, refreshToken);
+    }
     
     this.server = new Server(
       {

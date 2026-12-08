@@ -1,4 +1,6 @@
 import axios, { AxiosInstance } from 'axios';
+import fs from 'fs';
+import path from 'path';
 import {
   WhoopApiConfig,
   WhoopUserProfile,
@@ -14,9 +16,19 @@ import {
   PaginationParams
 } from './types.js';
 
+const TOKEN_FILE = path.join(path.dirname(new URL(import.meta.url).pathname), '..', '.whoop-tokens.json');
+
+interface SavedTokens {
+  access_token: string;
+  refresh_token: string;
+  expires_at: number;
+}
+
 export class WhoopApiClient {
   private client: AxiosInstance;
   private config: WhoopApiConfig;
+  private refreshToken_: string | undefined;
+  private isRefreshing = false;
 
   constructor(config: WhoopApiConfig) {
     this.config = config;
@@ -34,10 +46,54 @@ export class WhoopApiClient {
       }
       return config;
     });
+
+    // Auto-refresh on 401
+    this.client.interceptors.response.use(
+      (response) => response,
+      async (error) => {
+        if (error.response?.status === 401 && this.refreshToken_ && !this.isRefreshing) {
+          this.isRefreshing = true;
+          try {
+            const tokens = await this.refreshToken(this.refreshToken_);
+            this.setAccessToken(tokens.access_token, tokens.refresh_token, tokens.expires_in);
+            error.config.headers.Authorization = `Bearer ${this.config.accessToken}`;
+            return this.client.request(error.config);
+          } catch (refreshError) {
+            throw refreshError;
+          } finally {
+            this.isRefreshing = false;
+          }
+        }
+        throw error;
+      }
+    );
   }
 
-  setAccessToken(accessToken: string) {
+  static loadSavedTokens(): SavedTokens | null {
+    try {
+      if (fs.existsSync(TOKEN_FILE)) {
+        const data = JSON.parse(fs.readFileSync(TOKEN_FILE, 'utf-8'));
+        return data;
+      }
+    } catch {}
+    return null;
+  }
+
+  private saveTokens(accessToken: string, refreshToken: string, expiresIn: number) {
+    const tokens: SavedTokens = {
+      access_token: accessToken,
+      refresh_token: refreshToken,
+      expires_at: Date.now() + expiresIn * 1000,
+    };
+    fs.writeFileSync(TOKEN_FILE, JSON.stringify(tokens, null, 2));
+  }
+
+  setAccessToken(accessToken: string, refreshToken?: string, expiresIn?: number) {
     this.config.accessToken = accessToken;
+    if (refreshToken) {
+      this.refreshToken_ = refreshToken;
+      this.saveTokens(accessToken, refreshToken, expiresIn ?? 3600);
+    }
   }
 
   // User endpoints
@@ -142,7 +198,7 @@ export class WhoopApiClient {
       client_id: this.config.clientId,
       redirect_uri: this.config.redirectUri,
       response_type: 'code',
-      scope: 'read:recovery read:cycles read:workout read:sleep read:profile read:body_measurement'
+      scope: 'offline read:recovery read:cycles read:workout read:sleep read:profile read:body_measurement'
     });
     
     if (state) {
@@ -166,6 +222,8 @@ export class WhoopApiClient {
       }
     });
 
+    const { access_token, refresh_token, expires_in } = response.data;
+    this.setAccessToken(access_token, refresh_token, expires_in);
     return response.data;
   }
 

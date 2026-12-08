@@ -104,3 +104,4 @@ Thumbs.db
 claude-config.json
 claude-desktop-config.json
 claude-desktop-config-simple.json
+.whoop-tokens.json
